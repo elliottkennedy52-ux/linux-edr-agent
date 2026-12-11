@@ -33,6 +33,19 @@ SUSPICIOUS_PATTERNS = [
     (r"chmod\s+\+s\s+", "T1548.001", "HIGH", "SUID privilege escalation bit set"),
 ]
 
+PERSISTENCE_PATTERNS = [
+    (
+        r"(/dev/tcp/|nc\s+.*-e|curl\s+.*\|\s*(ba)?sh|wget\s+.*\|\s*(ba)?sh)",
+        "HIGH",
+        "Malicious payload in scheduled task or service",
+    ),
+    (
+        r"(/tmp/|/dev/shm/|/var/tmp/)",
+        "HIGH",
+        "Execution from world-writable temp directory",
+    ),
+]
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -73,6 +86,42 @@ def scan_processes(proc_lines: list[str]) -> list[dict]:
                         {"pid": pid, "user": user, "cmdline": cmd},
                     )
                 )
+    return alerts
+
+
+def scan_persistence(paths: list[Path]) -> list[dict]:
+    alerts = []
+    files: list[Path] = []
+    for p in paths:
+        if p.is_file():
+            files.append(p)
+        elif p.is_dir():
+            files.extend([f for f in p.rglob("*") if f.is_file()])
+    for f in sorted(set(files)):
+        try:
+            content = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        is_systemd = f.suffix == ".service" or "systemd" in str(f)
+        rule_id = "EDR-PERS-002" if is_systemd else "EDR-PERS-001"
+        technique = "T1543.002" if is_systemd else "T1053.003"
+        kind = "Systemd service persistence" if is_systemd else "Cron job persistence"
+        for line_num, line in enumerate(content.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            for pattern, sev, desc in PERSISTENCE_PATTERNS:
+                if re.search(pattern, stripped):
+                    alerts.append(
+                        make_alert(
+                            rule_id,
+                            technique,
+                            sev,
+                            f"{kind}: {desc}",
+                            {"file": str(f), "line": line_num, "entry": stripped},
+                        )
+                    )
+                    break
     return alerts
 
 
@@ -142,6 +191,11 @@ def main():
     p.add_argument(
         "--scan-procs", action="store_true", help="Scan live running processes via ps"
     )
+    p.add_argument(
+        "--scan-persistence",
+        nargs="*",
+        help="Scan cron and systemd paths for persistence",
+    )
     p.add_argument("--quarantine", help="Quarantine a suspicious binary path")
     p.add_argument(
         "--execute",
@@ -166,6 +220,17 @@ def main():
             ["ps", "-eo", "pid,user,args", "--no-headers"], text=True
         ).splitlines()
         alerts.extend(scan_processes(raw))
+    if args.scan_persistence is not None:
+        targets = (
+            [Path(x) for x in args.scan_persistence]
+            if args.scan_persistence
+            else [
+                Path("/etc/crontab"),
+                Path("/etc/cron.d"),
+                Path("/etc/systemd/system"),
+            ]
+        )
+        alerts.extend(scan_persistence(targets))
     if args.quarantine:
         res = quarantine_file(
             Path(args.quarantine), Path("/tmp/edr_quarantine"), dry_run=not args.execute
