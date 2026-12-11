@@ -1,5 +1,7 @@
 from pathlib import Path
+
 from edr_agent import check_fim, quarantine_file, scan_processes
+
 
 def test_scan_processes_detects_reverse_shells():
     procs = [
@@ -12,6 +14,7 @@ def test_scan_processes_detects_reverse_shells():
     assert alerts[0]["mitre_technique"] == "T1059.004"
     assert alerts[1]["severity"] == "CRITICAL"
 
+
 def test_fim_detects_tampering(tmp_path: Path):
     target = tmp_path / "authorized_keys"
     baseline = tmp_path / "baseline.json"
@@ -21,6 +24,7 @@ def test_fim_detects_tampering(tmp_path: Path):
     alerts = check_fim([target], baseline, init=False)
     assert len(alerts) == 1
     assert alerts[0]["rule_id"] == "EDR-FIM-002"
+
 
 def test_quarantine_file_moves_and_locks(tmp_path: Path):
     dropper = tmp_path / "payload.bin"
