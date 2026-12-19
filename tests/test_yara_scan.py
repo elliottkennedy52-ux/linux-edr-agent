@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from edr_agent import scan_yara
 
 
